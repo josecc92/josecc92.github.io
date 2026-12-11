@@ -267,7 +267,6 @@
     const REWARD_CONFIG = {
         twdUnit: 18,
         foreignUnit: 10,
-        foreignFeeFactor: 1.015,
         cardFeeKeywords: ['卡費', '年費', '信用卡費']
     };
 
@@ -369,8 +368,6 @@
             foreignPoints: 0,
             twdAmount: 0,
             foreignAmount: 0,
-            foreignFeeAmount: 0,
-            foreignNetAmount: 0,
             count: 0,
             eligibleCount: 0,
             twdCount: 0,
@@ -389,8 +386,6 @@
             foreignPoints: 0,
             twdAmount: 0,
             foreignAmount: 0,
-            foreignFeeAmount: 0,
-            foreignNetAmount: 0,
             twdCount: 0,
             foreignCount: 0,
             excludedCount: 0,
@@ -398,11 +393,10 @@
             details: []
         };
 
-        const addDetail = (tx, result, adjustmentAmount = 0) => {
+        const addDetail = (tx, result) => {
             summary.details.push({
                 tx: tx,
-                result: result,
-                adjustmentAmount: adjustmentAmount
+                result: result
             });
         };
 
@@ -442,14 +436,9 @@
                 return;
             }
 
-            const matchedFeeAmount = group.fees.reduce((sum, fee) => {
-                return sum + parseAmount(fee.ntdAmount);
-            }, 0);
-            summary.foreignAmount += mainResult.ntdAmount + matchedFeeAmount;
-            summary.foreignFeeAmount += matchedFeeAmount;
+            summary.foreignAmount += mainResult.ntdAmount;
             summary.foreignCount += 1;
-            personStats.foreignAmount += mainResult.ntdAmount + matchedFeeAmount;
-            personStats.foreignFeeAmount += matchedFeeAmount;
+            personStats.foreignAmount += mainResult.ntdAmount;
             personStats.foreignCount += 1;
 
             group.fees.forEach(fee => {
@@ -459,15 +448,14 @@
                 summary.excludedCount += 1;
                 addDetail(fee, {
                     ...feeResult,
-                    reason: '手續費已併入海外總額，用於還原 1.5%'
-                }, parseAmount(fee.ntdAmount));
+                    reason: '手續費不回饋，未納入海外總額'
+                });
             });
         });
 
         const finalizeStats = stats => {
-            stats.foreignNetAmount = stats.foreignAmount / REWARD_CONFIG.foreignFeeFactor;
             stats.twdPoints = roundRewardPoints(stats.twdAmount / REWARD_CONFIG.twdUnit);
-            stats.foreignPoints = roundRewardPoints(stats.foreignNetAmount / REWARD_CONFIG.foreignUnit);
+            stats.foreignPoints = roundRewardPoints(stats.foreignAmount / REWARD_CONFIG.foreignUnit);
             stats.points = stats.twdPoints + stats.foreignPoints;
         };
 
@@ -497,7 +485,7 @@
                 <strong>${stats.points.toLocaleString()} 點</strong>
                 <small>
                     台灣／本地 ${stats.twdAmount.toLocaleString()} ÷ 18 = ${(stats.twdAmount / 18).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${stats.twdPoints.toLocaleString()} 點<br>
-                    海外主消費 ${(stats.foreignAmount - stats.foreignFeeAmount).toLocaleString()} + 手續費 ${stats.foreignFeeAmount.toLocaleString()} = ${stats.foreignAmount.toLocaleString()}；÷ 1.015 → ${stats.foreignNetAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}；÷ 10 = ${(stats.foreignNetAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${stats.foreignPoints.toLocaleString()} 點
+                    海外換算台幣總額 ${stats.foreignAmount.toLocaleString()} ÷ 10 = ${(stats.foreignAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${stats.foreignPoints.toLocaleString()} 點
                 </small>
             </div>`;
         });
@@ -509,7 +497,7 @@
                 <strong>${unassigned.points.toLocaleString()} 點</strong>
                 <small>
                     台灣／本地 ${unassigned.twdAmount.toLocaleString()} ÷ 18 = ${(unassigned.twdAmount / 18).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${unassigned.twdPoints.toLocaleString()} 點<br>
-                    海外主消費 ${(unassigned.foreignAmount - unassigned.foreignFeeAmount).toLocaleString()} + 手續費 ${unassigned.foreignFeeAmount.toLocaleString()} = ${unassigned.foreignAmount.toLocaleString()}；÷ 1.015 → ${unassigned.foreignNetAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}；÷ 10 = ${(unassigned.foreignNetAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${unassigned.foreignPoints.toLocaleString()} 點
+                    海外換算台幣總額 ${unassigned.foreignAmount.toLocaleString()} ÷ 10 = ${(unassigned.foreignAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${unassigned.foreignPoints.toLocaleString()} 點
                 </small>
             </div>`;
         }
@@ -543,10 +531,8 @@
             const originalDisplay = originalAmount !== 0 ? `${currency} ${originalAmount.toLocaleString()}` : '-';
             const calculation = result.eligible
                 ? (result.currency === 'twd' ? '納入台灣／本地總額' : '納入海外消費總額')
-                : (item.adjustmentAmount !== 0 ? '併入海外總額' : '不納入回饋');
-            const explanation = item.adjustmentAmount !== 0
-                ? `${result.reason}；調整金額 ${item.adjustmentAmount.toLocaleString()}`
-                : (result.eligible ? '月底依分類總額分別四捨五入' : result.reason);
+                : '不納入回饋';
+            const explanation = result.eligible ? '月底依分類總額分別四捨五入' : result.reason;
             html += `<tr class="${result.eligible ? '' : 'reward-excluded'}">
                 <td>${tx.txnDate || '-'}</td>
                 <td>${getRewardOwnerName(tx.ownerKey || '0')}</td>
@@ -1286,9 +1272,9 @@
             <div class="reward-summary-main">🎁 預估回饋：<span style="color:${reward.totalPoints < 0 ? '#27ae60' : '#d35400'};">${reward.totalPoints.toLocaleString()} 點</span></div>
             <div class="reward-summary-details">
                 <span>台灣／本地總額：${reward.twdAmount.toLocaleString()} ÷ 18 = ${(reward.twdAmount / 18).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${reward.twdPoints.toLocaleString()} 點</span>
-                <span>海外主消費 ${(reward.foreignAmount - reward.foreignFeeAmount).toLocaleString()} + 手續費 ${reward.foreignFeeAmount.toLocaleString()} = ${reward.foreignAmount.toLocaleString()}；÷ 1.015 → ${reward.foreignNetAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}；÷ 10 = ${(reward.foreignNetAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${reward.foreignPoints.toLocaleString()} 點</span>
+                <span>海外換算台幣總額：${reward.foreignAmount.toLocaleString()} ÷ 10 = ${(reward.foreignAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${reward.foreignPoints.toLocaleString()} 點</span>
             </div>
-            <div class="reward-summary-note">改以當期有效總額計算，且先以國家判斷是否為海外交易：台灣／空白／線上每 18 元 1 點，USA 等其他國家即使請款幣別是 NTD，仍依每 10 元 1 點計算。海外消費會先加回配對的 1.5% 手續費，再除以 1.015 還原未稅金額後換點。退款以負數沖減總額，兩種分類分別四捨五入。手續費本身不單獨得點，卡費、年費、信用卡費與非主／附卡交易排除（本月排除 ${reward.excludedCount.toLocaleString()} 筆）。實際點數仍以帳單為準。</div>
+            <div class="reward-summary-note">改以當期有效總額計算，並先以國家判斷分類：台灣／空白／線上每 18 元 1 點，USA 等其他國家即使請款幣別是 NTD，仍以海外換算台幣總額每 10 元 1 點計算。退款以負數沖減總額，兩種分類分別四捨五入。手續費不納入計算，卡費、年費、信用卡費與非主／附卡交易排除（本月排除 ${reward.excludedCount.toLocaleString()} 筆）。實際點數仍以帳單為準。</div>
             ${buildRewardPersonHTML(reward)}
             ${buildRewardDetailHTML(reward)}
         `;
