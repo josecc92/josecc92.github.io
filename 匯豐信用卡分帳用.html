@@ -50,6 +50,9 @@
         
         /* 退款小徽章 */
         .refund-badge { display: inline-block; background-color: #e8f8f5; color: #27ae60; border: 1px solid #a3e4d7; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; margin-right: 5px; }
+        .reward-control-badge { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: bold; white-space: nowrap; }
+        .reward-control-enabled { color: #225c3d; background: #e8f8f5; border: 1px solid #a3e4d7; }
+        .reward-control-disabled { color: #7f6000; background: #fff3cd; border: 1px solid #f0d37c; }
 
         /* 主卡/附卡標籤 */
         .card-badge { display: inline-block; padding: 3px 6px; border-radius: 4px; font-size: 12px; font-weight: bold; }
@@ -140,6 +143,7 @@
             </button>
             <span id="sheetStatusText" style="color: #636e72; font-size: 14px; font-weight: bold;">點擊按鈕直接載入雲端帳單</span>
         </div>
+        <div style="margin-top:8px; color:#7f8c8d; font-size:12px;">原始資料可新增「計算回饋」欄位；填「否 / 不計 / 0 / N」會保留記帳金額，但不計入台幣或日幣等任何幣別的回饋。</div>
     </div>
 
     <!-- 來源 2: JSON (保留原始功能) -->
@@ -147,6 +151,7 @@
         <label for="jsonInput" style="font-weight:bold; display:block; margin-bottom:6px;">請貼上包含 JSON 資料的文字：</label>
         <textarea id="jsonInput" placeholder='{"success": true, "payload": [{...}]}'></textarea>
         <button onclick="loadJSON()" style="margin-top:10px;">載入 JSON 資料並進行 AI 自動分類</button>
+        <div style="margin-top:8px; color:#7f8c8d; font-size:12px;">JSON 可使用 <code>calculateReward</code> 或 <code>rewardEligible</code>；設成 <code>false</code>、<code>0</code> 或「否」代表只記帳、不計回饋。</div>
     </div>
 
     <div id="workspace">
@@ -178,6 +183,7 @@
                     <th class="sortable-th" onclick="handleSort('loc')">國家 <span class="sort-icon" id="sort-loc"></span></th>
                     <th class="sortable-th" onclick="handleSort('foreign')">外幣 <span class="sort-icon" id="sort-foreign"></span></th>
                     <th class="sortable-th" onclick="handleSort('ntd')">台幣(NTD) <span class="sort-icon" id="sort-ntd"></span></th>
+                    <th class="sortable-th" style="width: 80px;" onclick="handleSort('reward')">回饋控制 <span class="sort-icon" id="sort-reward"></span></th>
                     <th class="sortable-th" style="width: 90px;" onclick="handleSort('owner')">歸屬人 <span class="sort-icon" id="sort-owner"></span></th>
                     <th class="sortable-th" style="width: 100px;" onclick="handleSort('tag')">標籤(Tag) <span class="sort-icon" id="sort-tag"></span></th>
                     <th class="sortable-th" onclick="handleSort('note')">備註 <span class="sort-icon" id="sort-note"></span></th>
@@ -333,6 +339,32 @@
             .some(keyword => normalized.includes(keyword));
     }
 
+    const REWARD_CONTROL_FIELDS = [
+        'rewardEligible', 'calculateReward', 'hasReward', 'rewardEnabled',
+        '計算回饋', '是否計算回饋', '有回饋', '回饋資格'
+    ];
+
+    function getRewardControlValue(tx) {
+        for (const field of REWARD_CONTROL_FIELDS) {
+            if (tx && tx[field] !== undefined && tx[field] !== null) return tx[field];
+        }
+        return undefined;
+    }
+
+    function parseRewardEnabled(value) {
+        if (value === undefined || value === null || String(value).trim() === '') return true;
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+
+        const normalized = toHalfWidth(String(value)).trim().toUpperCase();
+        const disabledValues = ['0', 'FALSE', 'N', 'NO', 'OFF', '否', '不', '不計', '不計算', '排除', '不納入', '無', '不適用', 'X'];
+        return !disabledValues.includes(normalized);
+    }
+
+    function isRewardEnabled(tx) {
+        return parseRewardEnabled(getRewardControlValue(tx));
+    }
+
     function getRewardPointResult(tx) {
         const description = toHalfWidth(String(tx.description || ''));
         const amount = parseAmount(tx.ntdAmount);
@@ -347,6 +379,7 @@
             reason: ''
         };
         const isPrimaryOrSupplementaryCard = tx.relationShip === 'P' || tx.relationShip === 'S';
+        if (!isRewardEnabled(tx)) return { ...resultBase, reason: '原始資料設定不計回饋（仍納入記帳）' };
         if (!isPrimaryOrSupplementaryCard) return { ...resultBase, reason: '非主卡／附卡交易' };
         if (isFeeDescription(description)) return { ...resultBase, reason: '手續費不回饋' };
         if (REWARD_CONFIG.cardFeeKeywords.some(keyword => description.includes(keyword))) {
@@ -517,6 +550,7 @@
                         <th>國家</th>
                         <th style="text-align:right;">原始金額</th>
                         <th style="text-align:right;">台幣入帳</th>
+                        <th>原始回饋設定</th>
                         <th>納入總額方式</th>
                         <th>排除／調整說明</th>
                     </tr>
@@ -541,6 +575,7 @@
                 <td>${tx.txnLoc || '未提供'}</td>
                 <td style="text-align:right; white-space:nowrap;">${originalDisplay}</td>
                 <td style="text-align:right; white-space:nowrap;">${result.ntdAmount.toLocaleString()}</td>
+                <td>${getRewardControlHTML(tx)}</td>
                 <td>${calculation}</td>
                 <td>${explanation}</td>
             </tr>`;
@@ -742,6 +777,11 @@
         
         let headerRow = rows[0].map(c => c.trim());
         let startIndex = (headerRow[0] && headerRow[0].includes('帳單月份')) ? 1 : 0;
+        const rewardColumnIndex = REWARD_CONTROL_FIELDS.reduce((found, field) => {
+            if (found >= 0) return found;
+            const normalizedField = toHalfWidth(field).trim().toUpperCase();
+            return headerRow.findIndex(header => toHalfWidth(header.replace(/^\uFEFF/, '')).trim().toUpperCase() === normalizedField);
+        }, -1);
 
         for (let i = startIndex; i < rows.length; i++) {
             const cols = rows[i];
@@ -759,6 +799,7 @@
             const ownerName = (cols[9] || '').trim();
             const tagName = (cols[10] || '').trim();
             const note = (cols[11] || '').trim();
+            const rewardEnabled = rewardColumnIndex >= 0 ? parseRewardEnabled(cols[rewardColumnIndex]) : true;
 
             // 支援負數：只要不是 0 且有效金額就保留
             if (ntdAmount === 0 || isNaN(ntdAmount)) continue;
@@ -787,7 +828,8 @@
                 ntdAmount: ntdAmount,
                 ownerKey: ownerKey,
                 tagKey: tagKey,
-                note: note
+                note: note,
+                rewardEnabled: rewardEnabled
             };
 
             if (!sheetDataByMonth[month]) sheetDataByMonth[month] = [];
@@ -857,6 +899,7 @@
             });
 
             rawTransactions.forEach(tx => {
+                tx.rewardEnabled = isRewardEnabled(tx);
                 tx.ownerKey = '0';
                 tx.note = '';
                 tx.tagKey = '0';
@@ -955,6 +998,7 @@
             case 'loc': return m.txnLoc || '';
             case 'foreign': return parseAmount(m.amount);
             case 'ntd': return parseAmount(m.ntdAmount);
+            case 'reward': return isRewardEnabled(m) ? 1 : 0;
             case 'owner':
                 const p = PERSON_CONFIG.find(x => x.key === m.ownerKey);
                 return p ? p.name : '未分類';
@@ -1001,7 +1045,7 @@
     }
 
     function updateHeaderUI() {
-        const cols = ['date', 'card', 'desc', 'loc', 'foreign', 'ntd', 'owner', 'tag', 'note'];
+        const cols = ['date', 'card', 'desc', 'loc', 'foreign', 'ntd', 'reward', 'owner', 'tag', 'note'];
         cols.forEach(c => {
             const el = document.getElementById('sort-' + c);
             if (el) {
@@ -1076,6 +1120,7 @@
             <td>${(tx.txnLoc || '').trim() || '-'}</td>
             <td>${(tx.amtCy || '').trim() || 'TWD'} ${origAmtDisplay}</td>
             <td style="font-weight:bold; text-align:right;">${ntdAmountDisplay}</td>
+            <td style="text-align:center;">${getRewardControlHTML(tx)}</td>
             <td class="owner-display-${gIndex}">${getPersonNameHTML(tx.ownerKey)}</td>
             <td class="tag-display-${gIndex}">${getTagHTML(tx.tagKey)}</td>
             <td>
@@ -1089,6 +1134,10 @@
 
     function getPersonClass(key) { const p = PERSON_CONFIG.find(p => p.key === key); return p ? `person-${p.key}` : ''; }
     function getPersonNameHTML(key) { const p = PERSON_CONFIG.find(p => p.key === key); return p ? `<strong>${p.name}</strong>` : `<span style="color:#aaa;">-</span>`; }
+    function getRewardControlHTML(tx) {
+        const enabled = isRewardEnabled(tx);
+        return `<span class="reward-control-badge ${enabled ? 'reward-control-enabled' : 'reward-control-disabled'}">${enabled ? '依規則' : '不計回饋'}</span>`;
+    }
     function getTagHTML(key) {
         const t = TAG_CONFIG.find(t => t.key === key);
         return t ? `<span class="tag-badge" style="background:${t.color};">${t.icon} ${t.name}</span>` : `<span class="tag-badge" style="background:#ddd; color:#555;">未分類</span>`;
@@ -1185,6 +1234,7 @@
                             <th style="width: 120px;">幣別/原始金額</th>
                             ${showPerson ? '<th style="width: 90px;">歸屬人</th>' : ''}
                             ${showTag ? '<th style="width: 100px;">標籤</th>' : ''}
+                            <th style="width: 80px;">回饋控制</th>
                             <th style="width: 120px; text-align: right;">真實花費(NTD)</th>
                             <th>備註</th>
                         </tr>
@@ -1215,6 +1265,7 @@
                 <td style="font-family: monospace;">${origAmtDisplay}</td>
                 ${showPerson ? `<td>${getPersonNameHTML(g.main.ownerKey)}</td>` : ''}
                 ${showTag ? `<td>${getTagHTML(g.main.tagKey)}</td>` : ''}
+                <td style="text-align:center;">${getRewardControlHTML(g.main)}</td>
                 <td style="text-align: right; font-weight:bold; color: ${totalColor};">$${totalNtd.toLocaleString()}</td>
                 <td style="color:#555;">${g.main.note || '-'}</td>
             </tr>`;
@@ -1274,7 +1325,7 @@
                 <span>台灣／本地總額：${reward.twdAmount.toLocaleString()} ÷ 18 = ${(reward.twdAmount / 18).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${reward.twdPoints.toLocaleString()} 點</span>
                 <span>海外換算台幣總額：${reward.foreignAmount.toLocaleString()} ÷ 10 = ${(reward.foreignAmount / 10).toLocaleString(undefined, { maximumFractionDigits: 4 })} → ${reward.foreignPoints.toLocaleString()} 點</span>
             </div>
-            <div class="reward-summary-note">改以當期有效總額計算，並先以國家判斷分類：台灣／空白／線上每 18 元 1 點，USA 等其他國家即使請款幣別是 NTD，仍以海外換算台幣總額每 10 元 1 點計算。退款以負數沖減總額，兩種分類分別四捨五入。手續費不納入計算，卡費、年費、信用卡費與非主／附卡交易排除（本月排除 ${reward.excludedCount.toLocaleString()} 筆）。實際點數仍以帳單為準。</div>
+            <div class="reward-summary-note">改以當期有效總額計算，並先以國家判斷分類：台灣／空白／線上每 18 元 1 點，USA、日本等其他國家即使請款幣別是 NTD，仍以海外換算台幣總額每 10 元 1 點計算。退款以負數沖減總額，兩種分類分別四捨五入。手續費不納入計算，卡費、年費、信用卡費與非主／附卡交易排除。「計算回饋」設為否的交易仍保留於記帳與分帳總額，只不計入回饋（本月排除 ${reward.excludedCount.toLocaleString()} 筆）。實際點數仍以帳單為準。</div>
             ${buildRewardPersonHTML(reward)}
             ${buildRewardDetailHTML(reward)}
         `;
@@ -1361,7 +1412,7 @@
 
     function downloadCSV() {
         let monthHeader = currentActiveMonth ? currentActiveMonth : '當期';
-        let csvContent = "\uFEFF帳單月份,消費日期,卡別,卡號,刷卡描述,國家,幣別,外幣金額,台幣金額,歸屬人,分類標籤,備註\n";
+        let csvContent = "\uFEFF帳單月份,消費日期,卡別,卡號,刷卡描述,國家,幣別,外幣金額,台幣金額,歸屬人,分類標籤,備註,計算回饋\n";
         
         const addRow = (tx) => {
             const p = PERSON_CONFIG.find(p => p.key === tx.ownerKey);
@@ -1374,7 +1425,8 @@
             const safeNote = `"${(tx.note || '').replace(/"/g, '""')}"`;
             const cy = (tx.amtCy || '').trim() || 'TWD';
             const loc = (tx.txnLoc || '').trim();
-            csvContent += `${monthHeader},${tx.txnDate},${cardType},${tx.cardNo || ''},${safeDesc},${loc},${cy},${tx.amount},${tx.ntdAmount},${ownerName},${tagName},${safeNote}\n`;
+            const rewardControl = isRewardEnabled(tx) ? '是' : '否';
+            csvContent += `${monthHeader},${tx.txnDate},${cardType},${tx.cardNo || ''},${safeDesc},${loc},${cy},${tx.amount},${tx.ntdAmount},${ownerName},${tagName},${safeNote},${rewardControl}\n`;
         };
         txGroups.forEach(group => { addRow(group.main); group.fees.forEach(addRow); });
         
